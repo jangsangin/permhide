@@ -1,0 +1,15 @@
+# PermHide hidden-package list.
+# Copy to /data/system/perm_hide.list (root), one package name per line.
+# Should match the apps you hide in HMA. Lines starting with '#' are ignored.
+# Edit anytime — re-read automatically, no reboot needed.
+
+me.yuki.fina
+com.dergoogler.mmrl.wx
+com.termux
+bin.mt.plus
+org.swiftapps.swiftbackup
+dev.okhsunrog.vpnhide
+com.tailscale.ipn
+china.vpn_tap2free
+com.mi.onextbox
+app.morphe.manager
