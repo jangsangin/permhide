@@ -29,15 +29,9 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
  *
  * Two fronts, all gated to app callers only and wrapped so a signature mismatch on a
  * given Android version can never crash system_server:
- *
- *  1) The UID-direct permission check — Context.checkPermission(perm, pid, uid) lands on
- *     ActivityManagerService.checkPermission / PermissionManager(.checkUidPermission).
- *     When an app asks about a *different*, hidden UID, we answer DENIED. A self-check
- *     (caller == queried uid) and any system/root caller are left untouched, so the
- *     hidden apps keep their own permissions and the system is unaffected.
- *
- *  2) getPackagesHoldingPermissions — list-returning path, filtered the same way (kept
- *     as belt-and-suspenders; a scanner may use either).
+ *   1) UID-direct permission check (checkPermission / checkUidPermission) -> DENIED
+ *      when an app asks about a different, hidden UID; self and system callers pass through.
+ *   2) getPackagesHoldingPermissions -> hidden packages dropped from the returned list.
  *
  * Hidden set: package names in /data/system/perm_hide.list, resolved to app-IDs via
  * /data/system/packages.list (re-read on mtime change; no reboot to edit the list).
@@ -49,7 +43,6 @@ public class PermHide implements IXposedHookLoadPackage {
     private static final String PKGS_PATH = "/data/system/packages.list";
     private static final int PERMISSION_DENIED = -1;
 
-    /* Holder classes for each method, tried in order; missing ones skipped silently. */
     private static final String[] PKG_HOLDING_CLASSES = {
             "com.android.server.pm.ComputerEngine",
             "com.android.server.pm.PackageManagerService$ComputerEngine",
@@ -115,29 +108,6 @@ public class PermHide implements IXposedHookLoadPackage {
 
     /* ---- hook installation ---- */
 
-    /* ---- DIAGNOSTIC: which system_server method does the scanner actually call? ----
-     * Logs, once per (caller-uid, class#method), every curated permission/package/uid
-     * call made by an app caller. One scan then names the real entry point in the log.
-     * Remove once the method is known. */
-    private static final String[] DIAG_CLASSES = {
-            "com.android.server.pm.permission.PermissionManagerServiceImpl",
-            "com.android.server.pm.permission.PermissionManagerService",
-            "com.android.server.pm.ComputerEngine",
-            "com.android.server.pm.PackageManagerService",
-            "com.android.server.pm.PackageManagerService$IPackageManagerImpl",
-            "com.android.server.am.ActivityManagerService",
-            "com.android.server.appop.AppOpsService",
-    };
-    private static final Set<String> DIAG_METHODS = new HashSet<>(Arrays.asList(
-            "checkPermission", "checkUidPermission", "checkPermissionForDataDelivery",
-            "checkPermissionForPreflight", "getPackagesHoldingPermissions",
-            "getInstalledPackages", "getInstalledApplications", "getPackagesForUid",
-            "getNamesForUids", "getPackageGids", "getAppOpPermissionPackages",
-            "getPermissionFlags", "getAllPermissionStates", "checkOperation",
-            "checkOperationRaw", "checkPackage", "getPackagesForOps", "getUidOps",
-            "getOpsForPackage", "noteOperation", "getGrantedPermissions"));
-    private static final Set<String> sSeen = java.util.Collections.synchronizedSet(new HashSet<String>());
-
     @Override
     public void handleLoadPackage(LoadPackageParam lp) {
         if (!"android".equals(lp.packageName)) return;
@@ -147,59 +117,8 @@ public class PermHide implements IXposedHookLoadPackage {
         n += hookByName(lp, PERMMGR_CLASSES, "checkUidPermission", sDenyUidPerm);
         n += hookByName(lp, PKG_HOLDING_CLASSES, "getPackagesHoldingPermissions", sFilterList);
 
-        // Diagnostic loggers (no filtering) across the candidate method set.
-        int diag = 0;
-        for (String cn : DIAG_CLASSES) {
-            Class<?> cls;
-            try {
-                cls = XposedHelpers.findClass(cn, lp.classLoader);
-            } catch (Throwable t) {
-                continue;
-            }
-            for (Method m : declaredUpTo(cls, 3)) {
-                if (!DIAG_METHODS.contains(m.getName())) continue;
-                try {
-                    XposedBridge.hookMethod(m, sDiag);
-                    diag++;
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-
-        int hideCount = hiddenAppIds().size();
-        XposedBridge.log(TAG + ": active in system_server, " + n + " filter + " + diag
-                + " diag method(s) hooked; hidden app-ids=" + hideCount + " " + hiddenAppIds());
-    }
-
-    private static final XC_MethodHook sDiag = new XC_MethodHook() {
-        @Override
-        protected void beforeHookedMethod(MethodHookParam param) {
-            try {
-                int caller = Binder.getCallingUid();
-                if (caller % 100000 < 10000) return; // app callers only
-                String cls = param.method.getDeclaringClass().getSimpleName();
-                String key = caller + "|" + cls + "#" + param.method.getName();
-                if (!sSeen.add(key)) return; // once per (caller, method)
-                XposedBridge.log(TAG + "/DIAG: caller=" + caller + " "
-                        + cls + "#" + param.method.getName() + " args=" + summarize(param.args));
-            } catch (Throwable ignored) {
-            }
-        }
-    };
-
-    private static String summarize(Object[] args) {
-        if (args == null) return "[]";
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < args.length; i++) {
-            if (i > 0) sb.append(", ");
-            Object a = args[i];
-            if (a == null) sb.append("null");
-            else if (a instanceof Integer || a instanceof Long) sb.append(a);
-            else if (a instanceof String) sb.append('"').append(a).append('"');
-            else if (a instanceof String[]) sb.append("String[").append(((String[]) a).length).append(']');
-            else sb.append(a.getClass().getSimpleName());
-        }
-        return sb.append(']').toString();
+        XposedBridge.log(TAG + ": active in system_server, " + n + " method(s) hooked; hidden="
+                + hiddenAppIds().size());
     }
 
     private static int hookByName(LoadPackageParam lp, String[] classes, String method,
@@ -254,15 +173,12 @@ public class PermHide implements IXposedHookLoadPackage {
                 Integer queriedUid = uidArgOf(param.method.getName(), param.args);
                 if (queriedUid == null) return;
                 int queriedApp = queriedUid % 100000;
-                if (queriedApp < 10000) return;           // only app targets
-                if (queriedApp == callingApp) return;      // never a self-check
-                if (!hide.contains(queriedApp)) return;    // only our hidden set
+                if (queriedApp < 10000) return;        // only app targets
+                if (queriedApp == callingApp) return;  // never a self-check
+                if (!hide.contains(queriedApp)) return;
 
                 param.setResult(PERMISSION_DENIED);
-                XposedBridge.log(TAG + ": denied " + permArgOf(param.method.getName(), param.args)
-                        + " for uid " + queriedUid + " to caller " + Binder.getCallingUid());
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + ": deny err: " + t);
+            } catch (Throwable ignored) {
             }
         }
     };
@@ -274,17 +190,10 @@ public class PermHide implements IXposedHookLoadPackage {
             if (args.length >= 1 && args[0] instanceof Integer) return (Integer) args[0];
             return null;
         }
-        // checkPermission: uid is the last int argument
         for (int i = args.length - 1; i >= 0; i--) {
             if (args[i] instanceof Integer) return (Integer) args[i];
         }
         return null;
-    }
-
-    private static String permArgOf(String method, Object[] args) {
-        if (args == null) return "?";
-        for (Object a : args) if (a instanceof String) return (String) a;
-        return "?";
     }
 
     /* ---- hook 2: getPackagesHoldingPermissions -> drop hidden packages ---- */
@@ -321,8 +230,7 @@ public class PermHide implements IXposedHookLoadPackage {
                 } else {
                     param.setResult(keep);
                 }
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + ": filter err: " + t);
+            } catch (Throwable ignored) {
             }
         }
     };
