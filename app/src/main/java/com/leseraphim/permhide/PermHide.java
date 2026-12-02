@@ -115,6 +115,29 @@ public class PermHide implements IXposedHookLoadPackage {
 
     /* ---- hook installation ---- */
 
+    /* ---- DIAGNOSTIC: which system_server method does the scanner actually call? ----
+     * Logs, once per (caller-uid, class#method), every curated permission/package/uid
+     * call made by an app caller. One scan then names the real entry point in the log.
+     * Remove once the method is known. */
+    private static final String[] DIAG_CLASSES = {
+            "com.android.server.pm.permission.PermissionManagerServiceImpl",
+            "com.android.server.pm.permission.PermissionManagerService",
+            "com.android.server.pm.ComputerEngine",
+            "com.android.server.pm.PackageManagerService",
+            "com.android.server.pm.PackageManagerService$IPackageManagerImpl",
+            "com.android.server.am.ActivityManagerService",
+            "com.android.server.appop.AppOpsService",
+    };
+    private static final Set<String> DIAG_METHODS = new HashSet<>(Arrays.asList(
+            "checkPermission", "checkUidPermission", "checkPermissionForDataDelivery",
+            "checkPermissionForPreflight", "getPackagesHoldingPermissions",
+            "getInstalledPackages", "getInstalledApplications", "getPackagesForUid",
+            "getNamesForUids", "getPackageGids", "getAppOpPermissionPackages",
+            "getPermissionFlags", "getAllPermissionStates", "checkOperation",
+            "checkOperationRaw", "checkPackage", "getPackagesForOps", "getUidOps",
+            "getOpsForPackage", "noteOperation", "getGrantedPermissions"));
+    private static final Set<String> sSeen = java.util.Collections.synchronizedSet(new HashSet<String>());
+
     @Override
     public void handleLoadPackage(LoadPackageParam lp) {
         if (!"android".equals(lp.packageName)) return;
@@ -124,7 +147,59 @@ public class PermHide implements IXposedHookLoadPackage {
         n += hookByName(lp, PERMMGR_CLASSES, "checkUidPermission", sDenyUidPerm);
         n += hookByName(lp, PKG_HOLDING_CLASSES, "getPackagesHoldingPermissions", sFilterList);
 
-        XposedBridge.log(TAG + ": active in system_server, " + n + " method(s) hooked");
+        // Diagnostic loggers (no filtering) across the candidate method set.
+        int diag = 0;
+        for (String cn : DIAG_CLASSES) {
+            Class<?> cls;
+            try {
+                cls = XposedHelpers.findClass(cn, lp.classLoader);
+            } catch (Throwable t) {
+                continue;
+            }
+            for (Method m : declaredUpTo(cls, 3)) {
+                if (!DIAG_METHODS.contains(m.getName())) continue;
+                try {
+                    XposedBridge.hookMethod(m, sDiag);
+                    diag++;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        int hideCount = hiddenAppIds().size();
+        XposedBridge.log(TAG + ": active in system_server, " + n + " filter + " + diag
+                + " diag method(s) hooked; hidden app-ids=" + hideCount + " " + hiddenAppIds());
+    }
+
+    private static final XC_MethodHook sDiag = new XC_MethodHook() {
+        @Override
+        protected void beforeHookedMethod(MethodHookParam param) {
+            try {
+                int caller = Binder.getCallingUid();
+                if (caller % 100000 < 10000) return; // app callers only
+                String cls = param.method.getDeclaringClass().getSimpleName();
+                String key = caller + "|" + cls + "#" + param.method.getName();
+                if (!sSeen.add(key)) return; // once per (caller, method)
+                XposedBridge.log(TAG + "/DIAG: caller=" + caller + " "
+                        + cls + "#" + param.method.getName() + " args=" + summarize(param.args));
+            } catch (Throwable ignored) {
+            }
+        }
+    };
+
+    private static String summarize(Object[] args) {
+        if (args == null) return "[]";
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < args.length; i++) {
+            if (i > 0) sb.append(", ");
+            Object a = args[i];
+            if (a == null) sb.append("null");
+            else if (a instanceof Integer || a instanceof Long) sb.append(a);
+            else if (a instanceof String) sb.append('"').append(a).append('"');
+            else if (a instanceof String[]) sb.append("String[").append(((String[]) a).length).append(']');
+            else sb.append(a.getClass().getSimpleName());
+        }
+        return sb.append(']').toString();
     }
 
     private static int hookByName(LoadPackageParam lp, String[] classes, String method,
