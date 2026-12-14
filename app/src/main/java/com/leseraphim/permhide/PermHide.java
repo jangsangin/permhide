@@ -31,7 +31,10 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
  * given Android version can never crash system_server:
  *   1) UID-direct permission check (checkPermission / checkUidPermission) -> DENIED
  *      when an app asks about a different, hidden UID; self and system callers pass through.
- *   2) getPackagesHoldingPermissions -> hidden packages dropped from the returned list.
+ *   2) bulk package/permission enumerations (getPackagesHoldingPermissions,
+ *      getInstalledPackages/getInstalledApplications + *AsUser) -> hidden packages dropped
+ *      from the returned list, so per-UID granted permissions read from
+ *      PackageInfo.requestedPermissionsFlags cannot leak a hidden app.
  *
  * Hidden set: package names in /data/system/perm_hide.list, resolved to app-IDs via
  * /data/system/packages.list (re-read on mtime change; no reboot to edit the list).
@@ -116,6 +119,14 @@ public class PermHide implements IXposedHookLoadPackage {
         n += hookByName(lp, AM_CLASSES, "checkPermission", sDenyUidPerm);
         n += hookByName(lp, PERMMGR_CLASSES, "checkUidPermission", sDenyUidPerm);
         n += hookByName(lp, PKG_HOLDING_CLASSES, "getPackagesHoldingPermissions", sFilterList);
+        // Newer Duck Detector builds read per-UID granted permissions straight from
+        // PackageInfo.requestedPermissionsFlags via getInstalledPackages(GET_PERMISSIONS),
+        // bypassing checkUidPermission. Drop hidden packages from the bulk enumerations too so
+        // the permission view stays consistent with getPackagesForUid (which HMA hides).
+        n += hookByName(lp, PKG_HOLDING_CLASSES, "getInstalledPackages", sFilterList);
+        n += hookByName(lp, PKG_HOLDING_CLASSES, "getInstalledPackagesAsUser", sFilterList);
+        n += hookByName(lp, PKG_HOLDING_CLASSES, "getInstalledApplications", sFilterList);
+        n += hookByName(lp, PKG_HOLDING_CLASSES, "getInstalledApplicationsAsUser", sFilterList);
 
         XposedBridge.log(TAG + ": active in system_server, " + n + " method(s) hooked; hidden="
                 + hiddenAppIds().size());
