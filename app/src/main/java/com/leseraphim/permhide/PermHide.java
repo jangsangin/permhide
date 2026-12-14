@@ -63,6 +63,11 @@ public class PermHide implements IXposedHookLoadPackage {
     private static volatile Set<Integer> sHiddenAppIds = new HashSet<>();
     private static volatile long sStamp = -1L;
 
+    /* diagnostic throttle: log the first few hits per hooked method name */
+    private static final java.util.Map<String, Integer> sDiagCount =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int DIAG_MAX = 3;
+
     /* ---- hidden app-id resolution ---- */
 
     private static Set<Integer> hiddenAppIds() {
@@ -188,6 +193,14 @@ public class PermHide implements IXposedHookLoadPackage {
                 if (queriedApp == callingApp) return;  // never a self-check
                 if (!hide.contains(queriedApp)) return;
 
+                String dm = param.method.getName();
+                Integer dseen = sDiagCount.get("deny:" + dm);
+                if (dseen == null || dseen < DIAG_MAX) {
+                    sDiagCount.put("deny:" + dm, (dseen == null ? 1 : dseen + 1));
+                    XposedBridge.log(TAG + "-DIAG deny " + dm + " caller=" + callingApp
+                            + " target=" + queriedApp);
+                }
+
                 param.setResult(PERMISSION_DENIED);
             } catch (Throwable ignored) {
             }
@@ -228,10 +241,25 @@ public class PermHide implements IXposedHookLoadPackage {
 
                 List<?> in = (List<?>) listObj;
                 List<Object> keep = new ArrayList<>(in.size());
+                int hiddenInInput = 0;
                 for (Object o : in) {
                     int uid = uidOf(o);
+                    if (uid >= 0 && hide.contains(uid % 100000)) hiddenInInput++;
                     if (uid < 0 || !hide.contains(uid % 100000)) keep.add(o);
                 }
+
+                String mName = param.method.getName();
+                Integer seen = sDiagCount.get(mName);
+                if (seen == null || seen < DIAG_MAX) {
+                    sDiagCount.put(mName, (seen == null ? 1 : seen + 1));
+                    XposedBridge.log(TAG + "-DIAG " + mName
+                            + " cls=" + param.method.getDeclaringClass().getName()
+                            + " caller=" + callingApp
+                            + " in=" + in.size()
+                            + " hiddenInInput=" + hiddenInInput
+                            + " dropped=" + (in.size() - keep.size()));
+                }
+
                 if (keep.size() == in.size()) return;
 
                 if (isSlice) {
