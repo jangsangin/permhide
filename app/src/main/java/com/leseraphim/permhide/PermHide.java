@@ -152,6 +152,8 @@ public class PermHide implements IXposedHookLoadPackage {
                 try {
                     XposedBridge.hookMethod(m, cb);
                     count++;
+                    XposedBridge.log(TAG + ":hook " + m.getDeclaringClass().getName()
+                            + "#" + method);
                 } catch (Throwable t) {
                     XposedBridge.log(TAG + ": hook failed " + cn + "#" + method + ": " + t);
                 }
@@ -250,7 +252,11 @@ public class PermHide implements IXposedHookLoadPackage {
 
                 String mName = param.method.getName();
                 Integer seen = sDiagCount.get(mName);
-                if (seen == null || seen < DIAG_MAX) {
+                // Always log when hidden apps are present in a result (the interesting case);
+                // otherwise throttle the noisy empty calls so early boot traffic can't bury
+                // the detector's own scan.
+                boolean interesting = hiddenInInput > 0;
+                if (interesting || seen == null || seen < DIAG_MAX) {
                     sDiagCount.put(mName, (seen == null ? 1 : seen + 1));
                     XposedBridge.log(TAG + "-DIAG " + mName
                             + " cls=" + param.method.getDeclaringClass().getName()
